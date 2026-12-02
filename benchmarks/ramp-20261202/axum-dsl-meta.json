@@ -1,0 +1,16 @@
+{
+  "target": "axum-dsl",
+  "profile": "ramp",
+  "cpus": 1,
+  "mem_limit": "4g",
+  "db_pool": 20,
+  "gzip_via_proxy": false,
+  "peak_cpu_pct": 34.74,
+  "peak_rss_mib": 14.47,
+  "cold_build_s": 0,
+  "image_mb": 135.28,
+  "binary_mb": 5.02,
+  "app_loc": 147,
+  "git_commit": "b970eb4",
+  "k6_exit_code": 0
+}

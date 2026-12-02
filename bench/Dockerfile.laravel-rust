@@ -1,0 +1,49 @@
+# Multi-stage release build for upstream laravel/laravel-framework-benchmarking-2026 (laravel-rust/).
+# Matches chirps_axum_dsl/Dockerfile runtime base (debian:bookworm-slim, non-root uid 10001).
+#
+# Build context must be <upstream-repo>/laravel-rust:
+#   docker build -f chirps_axum_dsl/bench/Dockerfile.laravel-rust \
+#     -t chirps-laravel-rust:bench /tmp/laravel-framework-benchmarking-2026/laravel-rust
+
+ARG RUST_IMAGE=rust:1-bookworm
+FROM ${RUST_IMAGE} AS builder
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates pkg-config libssl-dev \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim AS runtime
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --no-create-home chirper
+COPY --from=builder /src/target/release/chirper-laravel-rust /usr/local/bin/chirper-laravel-rust
+RUN cat <<'EOF' > /usr/local/bin/laravel-rust-entrypoint.sh
+#!/bin/sh
+set -eu
+HOST="${HOST:-0.0.0.0}"
+PORT="${PORT:-8098}"
+export HOST PORT
+if [ "${RUN_MIGRATIONS:-1}" != "0" ]; then
+  /usr/local/bin/chirper-laravel-rust migrate --force
+fi
+HELP="$(/usr/local/bin/chirper-laravel-rust serve --help 2>&1 || true)"
+set -- serve
+case "$HELP" in
+  *--host*) set -- "$@" --host "$HOST" ;;
+esac
+case "$HELP" in
+  *--port*) set -- "$@" --port "$PORT" ;;
+esac
+exec /usr/local/bin/chirper-laravel-rust "$@"
+EOF
+RUN chmod +x /usr/local/bin/laravel-rust-entrypoint.sh
+USER chirper
+ENV HOST=0.0.0.0
+ENV PORT=8098
+EXPOSE 8098
+HEALTHCHECK --interval=5s --timeout=3s --start-period=10s --retries=15 \
+    CMD curl -fsS "http://127.0.0.1:${PORT:-8098}/up" >/dev/null || exit 1
+ENTRYPOINT ["/usr/local/bin/laravel-rust-entrypoint.sh"]

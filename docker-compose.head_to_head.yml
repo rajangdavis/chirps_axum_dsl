@@ -1,0 +1,123 @@
+# Reproducible Head-to-Head Benchmark Stack:
+#   chirps_axum_dsl vs upstream laravel/laravel-framework-benchmarking-2026 (laravel-rust)
+#
+# Recommended entrypoint (run from chirps_axum_dsl/):
+#   bash bench/head_to_head.sh --profile steady --order ab
+#   bash bench/head_to_head.sh --profile ramp   --order abba
+#
+# Shared MySQL 8.4 hosts two isolated databases (`chirps` and `chirper_rust`).
+# Only ONE app profile should be running at a time for fair CPU/DB contention parity.
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: chirps
+      MYSQL_USER: chirps
+      MYSQL_PASSWORD: chirps
+    command:
+      - --max_connections=256
+      - --innodb_buffer_pool_size=256M
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - ./bench/init_databases.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+      - ./db/seed_mysql.sql:/docker-entrypoint-initdb.d/02_seed.sql:ro
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uchirps", "-pchirps"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  axum-dsl:
+    profiles: ["axum-dsl"]
+    image: chirps-h2h-axum-dsl:bench
+    build:
+      context: ..
+      dockerfile: chirps_axum_dsl/Dockerfile
+      args:
+        CARGO_PROFILE_RELEASE_LTO: "${AXUM_DSL_LTO:-thin}"
+        CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "${AXUM_DSL_CODEGEN_UNITS:-1}"
+    cpus: ${APP_CPUS:-1}
+    mem_limit: "${APP_MEM:-4g}"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      BIND: "0.0.0.0"
+      PORT: "8098"
+      DATABASE_URL: "mysql://chirps:chirps@mysql:3306/chirps"
+      DATABASE_POOL: "${DB_POOL:-20}"
+    ports:
+      - "${AXUM_DSL_PORT:-8098}:8098"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8098/up >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  laravel-rust:
+    profiles: ["laravel-rust"]
+    image: chirps-h2h-laravel-rust:bench
+    build:
+      context: "${UPSTREAM_DIR:-/tmp/laravel-framework-benchmarking-2026}/laravel-rust"
+      dockerfile: "${CHIRPS_DIR:-${PWD}}/bench/Dockerfile.laravel-rust"
+    cpus: ${APP_CPUS:-1}
+    mem_limit: "${APP_MEM:-4g}"
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      APP_ENV: "production"
+      APP_DEBUG: "false"
+      DB_CONNECTION: "mysql"
+      DATABASE_URL: "mysql://chirps:chirps@mysql:3306/chirper_rust"
+      DB_MAX_CONNECTIONS: "${DB_POOL:-20}"
+      LOG_CHANNEL: "stderr"
+      LOG_LEVEL: "warning"
+      APP_KEY: "${LARAVEL_APP_KEY:-base64:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=}"
+      APP_URL: "${LARAVEL_APP_URL:-http://127.0.0.1:8098}"
+      HOST: "0.0.0.0"
+      PORT: "8098"
+    ports:
+      - "${LARAVEL_RUST_PORT:-8098}:8098"
+    healthcheck:
+      test: ["CMD-SHELL", "h=\"$${APP_URL#*://}\"; curl -fsS -H \"Host: $${h%%/*}\" http://127.0.0.1:8098/up >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 25
+      start_period: 10s
+
+  gzip-proxy:
+    profiles: ["gzip-proxy"]
+    image: nginx:1.27-alpine
+    environment:
+      NGINX_ENVSUBST_FILTER: "^UPSTREAM_"
+      UPSTREAM_HOST: "${PROXY_TARGET_HOST:-laravel-rust}"
+      UPSTREAM_PORT: "${PROXY_TARGET_PORT:-8098}"
+    volumes:
+      - ./bench/nginx-gzip.conf:/etc/nginx/templates/default.conf.template:ro
+    ports:
+      - "${PROXY_PORT:-8099}:8099"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --header='Host: gzip-proxy:8099' -O /dev/null http://127.0.0.1:8099/up || exit 1"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+      start_period: 2s
+
+  k6:
+    profiles: ["bench"]
+    image: grafana/k6:latest
+    volumes:
+      - "${K6_SCRIPT_HOST:-./test/k6_chirps.js}:/scripts/benchmark.js:ro"
+      - "${RESULTS_DIR_HOST:-./results}:/results"
+    environment:
+      BASE_URL: "${BASE_URL:-http://axum-dsl:8098}"
+      PROFILE: "${PROFILE:-steady}"
+      SCENARIO: "${SCENARIO:-smoke}"
+      MAX_RPS: "${MAX_RPS:-2000}"
+    command: ["run", "--out", "json=/results/samples.json.gz", "/scripts/benchmark.js"]

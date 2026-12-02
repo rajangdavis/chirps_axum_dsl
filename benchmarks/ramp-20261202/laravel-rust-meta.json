@@ -1,0 +1,16 @@
+{
+  "target": "laravel-rust",
+  "profile": "ramp",
+  "cpus": 1,
+  "mem_limit": "4g",
+  "db_pool": 20,
+  "gzip_via_proxy": true,
+  "peak_cpu_pct": 66.07,
+  "peak_rss_mib": 15.36,
+  "cold_build_s": 1,
+  "image_mb": 171.23,
+  "binary_mb": 31.31,
+  "app_loc": 108,
+  "git_commit": "c506879",
+  "k6_exit_code": 0
+}

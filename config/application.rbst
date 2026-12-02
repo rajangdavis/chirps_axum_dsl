@@ -1,0 +1,129 @@
+# typed: false
+# Chirps benchmark companion app in pure axum_dsl (MySQL 8.4 default; SQLite WAL option commented below).
+# Matches the HTTP API, pagination envelope, gzip compression, and deterministic
+# dataset of laravel/laravel-framework-benchmarking-2026 with zero custom Rust.
+# Auto-discovers db/schema.rb (compiled to MySQL InnoDB utf8mb4 or SQLite DDL).
+
+server "chirps", version: "0.1.0"
+set :rust, :none
+set :port, 8098
+use_layer :front, cache_mb: 0
+
+# MySQL 8.4 (default — apples-to-apples with laravel-framework-benchmarking-2026)
+database :mysql, url: "mysql://chirps:chirps@127.0.0.1:3306/chirps", env: "DATABASE_URL", pool: 32
+
+# SQLite WAL alternative (comment `database :mysql` above and uncomment below
+# to run locally against a single SQLite file with `make check-sqlite`):
+# database :sqlite, path: "chirps.sqlite3", env: "DATABASE_PATH"
+# migrations "db/migrate"
+
+record :ChirpWithAuthor do
+  field :id, :i64
+  field :text, :string
+  field :author_id, :i64
+  field :created_at, :string
+  field :updated_at, :string
+  field :author_username, :string
+  field :author_created_at, :string
+  field :author_updated_at, :string
+end
+
+query :list_chirps, args: { limit: :i64, offset: :i64 }, returns: list(:ChirpWithAuthor), sql: <<~SQL
+  SELECT
+    c.id,
+    c.text,
+    c.author_id,
+    c.created_at,
+    c.updated_at,
+    a.username AS author_username,
+    a.created_at AS author_created_at,
+    a.updated_at AS author_updated_at
+  FROM chirps c
+  INNER JOIN authors a ON a.id = c.author_id
+  ORDER BY c.id DESC
+  LIMIT :limit OFFSET :offset
+SQL
+
+query :count_chirps, args: {}, returns: :i64, sql: "SELECT COUNT(*) FROM chirps"
+
+query :find_chirp, args: { id: :i64 }, returns: :ChirpWithAuthor?, sql: <<~SQL
+  SELECT
+    c.id,
+    c.text,
+    c.author_id,
+    c.created_at,
+    c.updated_at,
+    a.username AS author_username,
+    a.created_at AS author_created_at,
+    a.updated_at AS author_updated_at
+  FROM chirps c
+  INNER JOIN authors a ON a.id = c.author_id
+  WHERE c.id = :id
+SQL
+
+params :ChirpsIndexParams do
+  field :page, :i64, in: :query, optional: true
+end
+
+params :ChirpId do
+  field :id, :i64, in: :path
+end
+
+get "/up", description: "Healthcheck" do
+  render plain: "ok", status: :ok
+end
+
+get "/api/v1/chirps", params: :ChirpsIndexParams, description: "Paginated chirps with embedded authors" do
+  raw_page = params[:page] || 1
+  current_page = raw_page < 1 ? 1 : raw_page
+  per_page = 50
+  offset = (current_page - 1) * per_page
+  total_count = count_chirps()
+  total_pages = total_count == 0 ? 0 : (total_count + per_page - 1) / per_page
+  rows = list_chirps(limit: per_page, offset: offset)
+  items = rows.map { |c|
+    json_object(
+      "id" => c.id,
+      "text" => c.text,
+      "author_id" => c.author_id,
+      "created_at" => c.created_at,
+      "updated_at" => c.updated_at,
+      "author" => json_object(
+        "id" => c.author_id,
+        "username" => c.author_username,
+        "created_at" => c.author_created_at,
+        "updated_at" => c.author_updated_at
+      )
+    )
+  }
+  next_url_json = current_page < total_pages ? "\"/api/v1/chirps?page=#{current_page + 1}\"" : "null"
+  prev_url_json = current_page > 1 && total_pages > 0 && current_page <= total_pages + 1 ? "\"/api/v1/chirps?page=#{current_page - 1}\"" : "null"
+  text(
+    "{\"data\":#{json_array(items)},\"current_page\":#{current_page},\"total_pages\":#{total_pages},\"total_count\":#{total_count},\"next_page_url\":#{next_url_json},\"prev_page_url\":#{prev_url_json}}",
+    content_type: "application/json; charset=utf-8"
+  )
+end
+
+get "/api/v1/chirps/:id", params: :ChirpId, description: "Single chirp with embedded author" do
+  chirp = find_chirp(id: params[:id])
+  if chirp.nil?
+    text(json_object("error" => "not found"), status: 404, content_type: "application/json; charset=utf-8")
+  else
+    text(
+      json_object(
+        "id" => chirp.id,
+        "text" => chirp.text,
+        "author_id" => chirp.author_id,
+        "created_at" => chirp.created_at,
+        "updated_at" => chirp.updated_at,
+        "author" => json_object(
+          "id" => chirp.author_id,
+          "username" => chirp.author_username,
+          "created_at" => chirp.author_created_at,
+          "updated_at" => chirp.author_updated_at
+        )
+      ),
+      content_type: "application/json; charset=utf-8"
+    )
+  end
+end

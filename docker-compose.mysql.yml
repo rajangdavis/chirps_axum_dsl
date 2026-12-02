@@ -1,0 +1,67 @@
+# Reproducible MySQL 8.4 + chirps_axum_dsl + k6 benchmark stack.
+#
+# Start MySQL + app:
+#   docker compose -f docker-compose.mysql.yml up --build -d
+#
+# Run k6 benchmark (SCENARIO=smoke|steady|ramp):
+#   SCENARIO=steady docker compose -f docker-compose.mysql.yml --profile bench run --rm k6
+#   SCENARIO=ramp   docker compose -f docker-compose.mysql.yml --profile bench run --rm k6
+
+services:
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: root
+      MYSQL_DATABASE: chirps
+      MYSQL_USER: chirps
+      MYSQL_PASSWORD: chirps
+    command:
+      - --max_connections=256
+      - --innodb_buffer_pool_size=256M
+      - --character-set-server=utf8mb4
+      - --collation-server=utf8mb4_unicode_ci
+    volumes:
+      - ./db/seed_mysql.sql:/docker-entrypoint-initdb.d/01_seed.sql:ro
+    ports:
+      - "${MYSQL_PORT:-3306}:3306"
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uchirps", "-pchirps"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+
+  app:
+    build:
+      context: ..
+      dockerfile: chirps_axum_dsl/Dockerfile
+    depends_on:
+      mysql:
+        condition: service_healthy
+    environment:
+      BIND: "0.0.0.0"
+      PORT: "8098"
+      DATABASE_URL: "mysql://chirps:chirps@mysql:3306/chirps"
+      DATABASE_POOL: "${DATABASE_POOL:-20}"
+    ports:
+      - "${APP_PORT:-8098}:8098"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8098/up"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+
+  k6:
+    image: grafana/k6:latest
+    profiles: ["bench"]
+    depends_on:
+      app:
+        condition: service_healthy
+    volumes:
+      - ./test/k6_chirps.js:/scripts/k6_chirps.js:ro
+    environment:
+      BASE_URL: "http://app:8098"
+      SCENARIO: "${SCENARIO:-steady}"
+      MAX_RPS: "${MAX_RPS:-2000}"
+    command: ["run", "/scripts/k6_chirps.js"]
